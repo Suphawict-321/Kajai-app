@@ -2,3 +2,5 @@ node_modules
 data
 loadtest
 *.log
+.git
+.env

@@ -292,7 +292,7 @@ CPU profile ของ server ตอนรันเกม 10,000 คนแสด�
 ต้องใช้ Node 22.5 ขึ้นไป
 
 ```bash
-cd kahoot-plus
+cd Kajai-app
 npm install
 HOST_KEY=ตั้งรหัสของคุณ npm start
 ```
