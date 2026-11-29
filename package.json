@@ -1,0 +1,15 @@
+{
+  "name": "kajai",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --no-warnings=ExperimentalWarning server/server.js",
+    "load": "node --no-warnings=ExperimentalWarning loadtest/run.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": ">=22.5"
+  }
+}
