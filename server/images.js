@@ -1,21 +1,9 @@
-// Uploaded quiz images, stored as files named by the SHA-256 of their bytes: the same picture uploaded twice is one file,
-// and a name cannot be guessed. Only JPEG, PNG and WebP are accepted, judged by the file's own first bytes, never by the
-// name or the Content-Type the client claims. SVG is refused on purpose, because it can carry scripts.
-import { createHash } from 'node:crypto';
+// The Node side of the picture store: one file per picture. The rules are in image-rules.js.
 import fs from 'node:fs';
 import path from 'node:path';
+import { IMAGE_NAME, inspect } from './image-rules.js';
 
-export const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
-export const IMAGE_NAME = /^[0-9a-f]{64}\.(jpg|png|webp)$/;
-export const IMAGE_TYPES = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
-
-/** The real type of an image from its first bytes, or null. */
-export function sniff(buf) {
-  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpg';
-  if (buf.length >= 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'png';
-  if (buf.length >= 12 && buf.subarray(0, 4).toString('latin1') === 'RIFF' && buf.subarray(8, 12).toString('latin1') === 'WEBP') return 'webp';
-  return null;
-}
+export { MAX_IMAGE_BYTES, IMAGE_NAME, IMAGE_TYPES, sniff, referencedImages } from './image-rules.js';
 
 export function createImages(dir, now = Date.now) {
   fs.mkdirSync(dir, { recursive: true });
@@ -24,11 +12,9 @@ export function createImages(dir, now = Date.now) {
     dir,
     /** @returns {{name:string} | {err:'empty'|'toolarge'|'type'}} */
     save(buf) {
-      if (!buf.length) return { err: 'empty' };
-      if (buf.length > MAX_IMAGE_BYTES) return { err: 'toolarge' };
-      const ext = sniff(buf);
-      if (!ext) return { err: 'type' };
-      const name = `${createHash('sha256').update(buf).digest('hex')}.${ext}`;
+      const r = inspect(buf);
+      if (r.err) return r;
+      const { name } = r;
       if (!fs.existsSync(file(name))) {
         const tmp = file(`.${name}.tmp`); // write then rename, so a reader never sees half a file
         fs.writeFileSync(tmp, buf);
@@ -53,11 +39,4 @@ export function createImages(dir, now = Date.now) {
       return gone;
     },
   };
-}
-
-/** Every image name used by a list of quizzes. */
-export function referencedImages(quizzes) {
-  const names = new Set();
-  for (const quiz of quizzes) for (const q of quiz.questions) { if (q.image) names.add(q.image); for (const o of q.optionImages ?? []) if (o) names.add(o); }
-  return names;
 }

@@ -5,7 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { resolveJoin } from '../server/access.js';
 import { createHash } from 'node:crypto';
-import { openDb } from '../server/db.js';
+import { openDb, nodeDriver } from '../server/db.js';
+import { createSqlImages } from '../server/sql-images.js';
+import { createApp, SECURITY_HEADERS } from '../server/app.js';
 import { createImages, referencedImages, sniff, IMAGE_NAME, MAX_IMAGE_BYTES } from '../server/images.js';
 import { parseQuiz } from '../server/quiz.js';
 
@@ -108,6 +110,39 @@ checks['a badly formed picture name is refused'] = !!ok({ image: 'x.jpg' }).err 
 checks['a picture that is not in the store is refused'] = !!ok({ image: saved.name }, { imageExists: () => false }).err;
 checks['picture list must match the option count'] = !!ok({ optionImages: [png] }).err && !!ok({ optionImages: 'x' }).err;
 checks['option text over 100 characters is refused'] = !!ok({ options: ['x'.repeat(101), 'b'] }).err;
+
+// --- the picture store used on Cloudflare (same rules, rows instead of files)
+const raw = new DatabaseSync(':memory:');
+let clock = Date.now();
+const sqlImgs = createSqlImages(nodeDriver(raw), () => clock);
+const s1 = sqlImgs.save(JPG).name, s2 = sqlImgs.save(PNG).name;
+checks['sql store names a picture like the file store does'] = s1 === saved.name && sqlImgs.save(JPG).name === s1;
+checks['sql store returns exactly the uploaded bytes'] = Buffer.from(sqlImgs.read(s1)).equals(JPG);
+checks['sql store refuses non-images and odd names'] = sqlImgs.save(Buffer.from('<svg>')).err === 'type' && !sqlImgs.exists('../x') && sqlImgs.read('../x') === null;
+checks['sql store keeps a young unreferenced picture'] = sqlImgs.gc(new Set()).length === 0;
+clock += 2 * 3600 * 1000;
+checks['sql store deletes only old unreferenced pictures'] = sqlImgs.gc(new Set([s1])).join() === s2 && sqlImgs.exists(s1) && !sqlImgs.exists(s2);
+
+// --- who may host: on your own machine an unset key means everyone, on the internet it means no one
+const appWith = (o) => createApp({ db: openDb(':memory:'), images: sqlImgs, seed: { title: 'S', questions: [{ prompt: 'p', options: ['a', 'b'], correct: [0], sec: 10 }] }, ...o });
+const get = (app, key, p = '/api/quizzes') => app.api({ method: 'GET', path: p, key });
+const closedApp = appWith({ hostKey: '', openWhenUnset: false });
+checks['no key set and closed: the API refuses everyone'] = (await get(closedApp, undefined)).status === 401 && (await get(closedApp, '')).status === 401;
+checks['no key set and closed: the page is told why'] = JSON.parse((await get(closedApp, '', '/api/auth')).body).unset === true;
+const sent = [];
+const sock = { send: (m) => sent.push(JSON.parse(m)), close() {} };
+const session = closedApp.connect(sock, 'ip');
+session.message(JSON.stringify({ t: 'host', quizId: 1, key: '' }));
+checks['no key set and closed: nobody can open a room'] = sent[0]?.t === 'err' && closedApp.games.size === 0;
+session.closed();
+checks['no key set but open (local use): the API answers'] = (await get(appWith({ openWhenUnset: true }), undefined)).status === 200;
+const keyed = appWith({ hostKey: 'secret' });
+checks['with a key set only that key works'] = (await get(keyed, 'secret')).status === 200 && (await get(keyed, 'nope')).status === 401;
+checks['a new database is seeded with the sample quiz'] = JSON.parse((await get(keyed, 'secret')).body)[0]?.title === 'S';
+
+// --- Cloudflare serves the pages itself, so its header file must say what the server says
+const headerFile = fs.readFileSync(new URL('../public/_headers', import.meta.url), 'utf8');
+checks['public/_headers matches the headers the server sends'] = Object.entries(SECURITY_HEADERS).every(([k, v]) => headerFile.includes(`${k}: ${v}\n`));
 
 fs.rmSync(dir, { recursive: true, force: true });
 console.log(checks);

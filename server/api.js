@@ -1,29 +1,13 @@
 // JSON API for the admin page: quizzes and finished-game results. Auth is one shared host key.
-import os from 'node:os';
+// Knows nothing about the transport: the caller passes a plain request and writes the plain response (server.js, worker.js).
 import { parseQuiz } from './quiz.js';
-import { MAX_IMAGE_BYTES } from './images.js';
+import { MAX_IMAGE_BYTES } from './image-rules.js';
 
 const MAX_BODY = 256 * 1024;
 
-/**
- * Read a request body of at most `limit` bytes. Past the limit the promise rejects at once and the rest of the body is
- * thrown away unread, so the caller can still send a proper 413 on the same connection.
- */
-function readBuffer(req, limit) {
-  return new Promise((resolve, reject) => {
-    let size = 0, over = false;
-    const chunks = [];
-    req.on('data', (c) => {
-      if (over) return;
-      size += c.length;
-      if (size > limit) { over = true; chunks.length = 0; reject(new Error('too large')); req.resume(); } else chunks.push(c);
-    });
-    req.on('end', () => { if (!over) resolve(Buffer.concat(chunks)); });
-    req.on('error', reject);
-  });
-}
+const readJson = async (req) => { const buf = await req.body(MAX_BODY); try { return JSON.parse(buf.toString('utf8')); } catch { throw new Error('bad json'); } };
 
-const readJson = async (req) => { const buf = await readBuffer(req, MAX_BODY); try { return JSON.parse(buf.toString('utf8')); } catch { throw new Error('bad json'); } };
+const json = (status, body) => ({ status, headers: { 'content-type': 'application/json; charset=utf-8' }, body: JSON.stringify(body) });
 
 const csvCell = (v) => { const s = String(v ?? ''); return /[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s; };
 
@@ -34,67 +18,78 @@ export function gameCsv(g) {
   return '﻿' + [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n'; // BOM so Excel reads Thai
 }
 
-/** @returns {(req, res, url: URL) => Promise<boolean>} true when the request was an API request */
-export function createApi({ db, authRequired, isAuthed, isLive, images, onQuizChange = () => {} }) {
+/**
+ * @param {object} deps
+ * @param deps.auth {required, unset, isAuthed(key)}
+ * @returns {(req: {method: string, path: string, key?: string, body: (limit: number) => Promise<Buffer>}) => Promise<{status: number, headers: object, body: string} | null>}
+ *   null when the path is not part of the API. `req.body` rejects with Error('too large') past the limit.
+ */
+export function createApi({ db, auth, isLive, images, lanAddresses = () => [], onQuizChange = () => {} }) {
   const quizOf = async (req) => parseQuiz(await readJson(req), { imageExists: images.exists });
-  const json = (res, code, body) => { res.statusCode = code; res.setHeader('content-type', 'application/json; charset=utf-8'); res.end(JSON.stringify(body)); };
 
-  return async function handle(req, res, url) {
-    const p = url.pathname;
-    if (!p.startsWith('/api/')) return false;
-    const key = req.headers['x-key'];
+  return async function handle(req) {
+    const p = req.path;
+    if (!p.startsWith('/api/')) return null;
 
-    if (p === '/api/auth') { json(res, 200, { required: authRequired, ok: isAuthed(key) }); return true; }
-    if (!isAuthed(key)) { json(res, 401, { err: 'ต้องใส่รหัสผู้จัด' }); return true; }
+    if (p === '/api/auth') return json(200, { required: auth.required, ok: auth.isAuthed(req.key), unset: auth.unset });
+    if (!auth.isAuthed(req.key)) return json(401, { err: 'ต้องใส่รหัสผู้จัด' });
 
     try {
       let m;
-      if (p === '/api/lan') { // lets a host who opened localhost show phones a reachable address
-        const addresses = Object.values(os.networkInterfaces()).flat().filter((i) => i && i.family === 'IPv4' && !i.internal).map((i) => i.address);
-        json(res, 200, { addresses });
-      } else if (p === '/api/quizzes' && req.method === 'GET') {
-        json(res, 200, db.quizzes().map((q) => ({ id: q.id, title: q.title, n: q.questions.length, updatedAt: q.updatedAt, pin: q.pin, pinEnabled: q.pinEnabled, resultsPublic: q.resultsPublic, live: isLive(q.pin) })));
-      } else if ((m = p.match(/^\/api\/quizzes\/(\d+)\/pin$/)) && req.method === 'PATCH') {
+      if (p === '/api/lan') return json(200, { addresses: lanAddresses() }); // lets a host who opened localhost show phones a reachable address
+      if (p === '/api/quizzes' && req.method === 'GET') {
+        return json(200, db.quizzes().map((q) => ({ id: q.id, title: q.title, n: q.questions.length, updatedAt: q.updatedAt, pin: q.pin, pinEnabled: q.pinEnabled, resultsPublic: q.resultsPublic, live: isLive(q.pin) })));
+      }
+      if ((m = p.match(/^\/api\/quizzes\/(\d+)\/pin$/)) && req.method === 'PATCH') {
         // Join-code settings: { enabled?: boolean, resultsPublic?: boolean, regenerate?: true }
         const id = +m[1], body = await readJson(req);
         const ok = (k) => body[k] === undefined || typeof body[k] === 'boolean';
-        if (!ok('enabled') || !ok('resultsPublic') || !ok('regenerate')) json(res, 400, { err: 'ค่าที่ส่งมาไม่ถูกต้อง' });
-        else {
-          const cur = db.quiz(id);
-          if (!cur) json(res, 404, { err: 'ไม่พบควิซ' });
-          else if (body.regenerate && isLive(cur.pin)) json(res, 409, { err: 'มีเกมของควิซนี้เปิดอยู่ เปลี่ยนรหัสไม่ได้ในตอนนี้' });
-          else { const u = db.updatePin(id, body); json(res, 200, { pin: u.pin, pinEnabled: u.pinEnabled, resultsPublic: u.resultsPublic }); }
-        }
-      } else if (p === '/api/images' && req.method === 'POST') {
+        if (!ok('enabled') || !ok('resultsPublic') || !ok('regenerate')) return json(400, { err: 'ค่าที่ส่งมาไม่ถูกต้อง' });
+        const cur = db.quiz(id);
+        if (!cur) return json(404, { err: 'ไม่พบควิซ' });
+        if (body.regenerate && isLive(cur.pin)) return json(409, { err: 'มีเกมของควิซนี้เปิดอยู่ เปลี่ยนรหัสไม่ได้ในตอนนี้' });
+        const u = db.updatePin(id, body);
+        return json(200, { pin: u.pin, pinEnabled: u.pinEnabled, resultsPublic: u.resultsPublic });
+      }
+      if (p === '/api/images' && req.method === 'POST') {
         // The body is the raw image file. The server decides what it is from its bytes, whatever Content-Type says.
-        const r = images.save(await readBuffer(req, MAX_IMAGE_BYTES));
-        if (r.name) json(res, 201, { name: r.name });
-        else if (r.err === 'type') json(res, 415, { err: 'รับเฉพาะไฟล์ภาพ JPG, PNG หรือ WebP' });
-        else json(res, 400, { err: 'ไม่พบข้อมูลรูป' });
-      } else if (p === '/api/quizzes' && req.method === 'POST') {
+        const r = images.save(await req.body(MAX_IMAGE_BYTES));
+        if (r.name) return json(201, { name: r.name });
+        if (r.err === 'type') return json(415, { err: 'รับเฉพาะไฟล์ภาพ JPG, PNG หรือ WebP' });
+        return json(400, { err: 'ไม่พบข้อมูลรูป' });
+      }
+      if (p === '/api/quizzes' && req.method === 'POST') {
         const r = await quizOf(req);
-        if (r.err) json(res, 400, { err: r.err }); else { const id = db.saveQuiz(r.quiz); onQuizChange(); json(res, 201, { id }); }
-      } else if ((m = p.match(/^\/api\/quizzes\/(\d+)$/))) {
+        if (r.err) return json(400, { err: r.err });
+        const id = db.saveQuiz(r.quiz);
+        onQuizChange();
+        return json(201, { id });
+      }
+      if ((m = p.match(/^\/api\/quizzes\/(\d+)$/))) {
         const id = +m[1];
-        if (req.method === 'GET') { const q = db.quiz(id); q ? json(res, 200, q) : json(res, 404, { err: 'ไม่พบควิซ' }); }
-        else if (req.method === 'PUT') {
+        if (req.method === 'GET') { const q = db.quiz(id); return q ? json(200, q) : json(404, { err: 'ไม่พบควิซ' }); }
+        if (req.method === 'PUT') {
           const r = await quizOf(req);
-          if (r.err) json(res, 400, { err: r.err }); else if (db.saveQuiz(r.quiz, id) === null) json(res, 404, { err: 'ไม่พบควิซ' }); else { onQuizChange(); json(res, 200, { id }); }
-        } else if (req.method === 'DELETE') { const ok = db.deleteQuiz(id); if (ok) onQuizChange(); json(res, ok ? 200 : 404, {}); }
-        else json(res, 405, {});
-      } else if (p === '/api/games' && req.method === 'GET') {
-        json(res, 200, db.games());
-      } else if ((m = p.match(/^\/api\/games\/(\d+)(\.csv)?$/))) {
+          if (r.err) return json(400, { err: r.err });
+          if (db.saveQuiz(r.quiz, id) === null) return json(404, { err: 'ไม่พบควิซ' });
+          onQuizChange();
+          return json(200, { id });
+        }
+        if (req.method === 'DELETE') { const ok = db.deleteQuiz(id); if (ok) onQuizChange(); return json(ok ? 200 : 404, {}); }
+        return json(405, {});
+      }
+      if (p === '/api/games' && req.method === 'GET') return json(200, db.games());
+      if ((m = p.match(/^\/api\/games\/(\d+)(\.csv)?$/))) {
         const id = +m[1];
         const g = db.game(id);
-        if (req.method === 'DELETE') json(res, db.deleteGame(id) ? 200 : 404, {});
-        else if (!g) json(res, 404, { err: 'ไม่พบผลเกม' });
-        else if (m[2]) { res.setHeader('content-type', 'text/csv; charset=utf-8'); res.setHeader('content-disposition', `attachment; filename="game-${id}.csv"`); res.end(gameCsv(g)); }
-        else json(res, 200, g);
-      } else json(res, 404, {});
+        if (req.method === 'DELETE') return json(db.deleteGame(id) ? 200 : 404, {});
+        if (!g) return json(404, { err: 'ไม่พบผลเกม' });
+        if (m[2]) return { status: 200, headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="game-${id}.csv"` }, body: gameCsv(g) };
+        return json(200, g);
+      }
+      return json(404, {});
     } catch (e) {
-      json(res, e.message === 'too large' ? 413 : 400, { err: e.message === 'too large' ? 'ข้อมูลที่ส่งมาใหญ่เกินกำหนด รูปต้องไม่เกิน 2 MB' : 'คำขอไม่ถูกต้อง' });
+      return json(e.message === 'too large' ? 413 : 400, { err: e.message === 'too large' ? 'ข้อมูลที่ส่งมาใหญ่เกินกำหนด รูปต้องไม่เกิน 2 MB' : 'คำขอไม่ถูกต้อง' });
     }
-    return true;
   };
 }

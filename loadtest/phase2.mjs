@@ -6,7 +6,7 @@ const KEY = process.env.KEY || '';
 const BASE = `127.0.0.1:${process.env.PORT || 3000}`;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const http = (p, o = {}) => fetch(`http://${BASE}${p}`, { ...o, headers: { 'x-key': KEY, 'content-type': 'application/json', ...(o.headers ?? {}) } });
-const open = () => new Promise((res) => { const ws = new WebSocket(`ws://${BASE}/ws`); const q = []; ws.on('message', (r) => q.push(JSON.parse(r))); ws.on('open', () => res({ ws, q, closed: new Promise((c) => ws.on('close', c)) })); });
+const open = () => new Promise((res) => { const ws = new WebSocket(`ws://${BASE}/ws`); const q = []; ws.on('message', (r) => { const m = JSON.parse(r); if (m.t === 'ping') ws.send('{"t":"pong"}'); else q.push(m); }); ws.on('open', () => res({ ws, q, closed: new Promise((c) => ws.on('close', c)) })); });
 const send = (c, o) => c.ws.send(JSON.stringify(o));
 const last = (c, t) => [...c.q].reverse().find((m) => m.t === t);
 const checks = {};

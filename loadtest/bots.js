@@ -13,6 +13,7 @@ function bot(k) {
   ws.on('message', (raw) => {
     const m = JSON.parse(raw);
     switch (m.t) {
+      case 'ping': ws.send('{"t":"pong"}'); break;
       case 'joined': if (++joined === count) process.send({ ready: true }); break;
       case 'err': errors++; break;
       case 'q':

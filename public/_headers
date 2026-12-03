@@ -1,0 +1,5 @@
+# Headers for the pages Cloudflare serves itself. Keep equal to SECURITY_HEADERS in server/app.js (loadtest/units.mjs checks).
+/*
+  x-content-type-options: nosniff
+  referrer-policy: no-referrer
+  content-security-policy: default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data:; frame-ancestors 'none'

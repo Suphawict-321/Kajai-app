@@ -1,5 +1,5 @@
 // Boundary: untrusted JSON in, a clean Quiz out. Everything past this file trusts the shape.
-import { IMAGE_NAME } from './images.js';
+import { IMAGE_NAME } from './image-rules.js';
 
 const text = (v, max) => (typeof v === 'string' && v.trim().length >= 1 && v.trim().length <= max ? v.trim() : null);
 

@@ -8,7 +8,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const call = (p, o = {}) => fetch(`http://${BASE}${p}`, { ...o, headers: { 'x-key': KEY, ...(o.headers ?? {}) } });
 const json = (p, method, body) => call(p, { method, body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
 const upload = (buf, headers = {}) => call('/api/images', { method: 'POST', body: buf, headers: { 'content-type': 'image/jpeg', ...headers } });
-const open = () => new Promise((res) => { const ws = new WebSocket(`ws://${BASE}/ws`); const q = []; ws.on('message', (r) => q.push(JSON.parse(r))); ws.on('open', () => res({ ws, q })); });
+const open = () => new Promise((res) => { const ws = new WebSocket(`ws://${BASE}/ws`); const q = []; ws.on('message', (r) => { const m = JSON.parse(r); if (m.t === 'ping') ws.send('{"t":"pong"}'); else q.push(m); }); ws.on('open', () => res({ ws, q })); });
 const send = (c, o) => c.ws.send(JSON.stringify(o));
 const find = (c, t) => c.q.find((m) => m.t === t);
 const checks = {};

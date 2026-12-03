@@ -37,7 +37,10 @@ export function connect(onmsg, { onopen, onclose, retry = true } = {}) {
   (function dial() {
     ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
     ws.onopen = () => { wait = 500; banner(''); onopen?.(); };
-    ws.onmessage = (e) => onmsg(JSON.parse(e.data));
+    ws.onmessage = (e) => {
+      const m = JSON.parse(e.data);
+      if (m.t === 'ping') ws.send('{"t":"pong"}'); else onmsg(m); // heartbeat: a page that stops answering is dropped
+    };
     ws.onclose = () => {
       onclose?.();
       if (retry) { banner('กำลังเชื่อมต่อใหม่...'); setTimeout(dial, wait); wait = Math.min(wait * 2, 5000); } else onmsg({ t: 'lost' });
@@ -60,6 +63,10 @@ export async function ensureAuth(mount) {
   for (let err = '';;) {
     const a = await apiFetch('/api/auth');
     if (!a.required || a.ok) return;
+    if (a.unset) {
+      mount.innerHTML = `${logo()}<div class="err keep">server ยังไม่ได้ตั้ง HOST_KEY จึงยังจัดเกมและแก้ควิซไม่ได้ ตั้งค่าแล้วโหลดหน้านี้ใหม่</div>`;
+      return new Promise(() => {});
+    }
     await new Promise((done) => {
       mount.innerHTML = `${logo()}<form class="card" style="width:min(380px,100%)" id="kf"><h2 style="color:var(--ink)">รหัสผู้จัด</h2><input id="key" type="password" autocomplete="current-password" placeholder="ใส่รหัสผู้จัด"><button class="big" style="width:100%">เข้าสู่ระบบ</button></form><div class="err keep">${esc(err)}</div>`;
       $('#key').focus();

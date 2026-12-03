@@ -1,13 +1,14 @@
 // Behavior check: a player who drops mid-question can rejoin with their token, keeps the clock and score, and can still answer.
 import WebSocket from 'ws';
 const PORT = process.env.PORT || 3000;
-const open = () => new Promise((res) => { const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`); const q = []; ws.on('message', (r) => q.push(JSON.parse(r))); ws.on('open', () => res({ ws, q })); });
+const KEY = process.env.KEY || '';
+const open = () => new Promise((res) => { const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`); const q = []; ws.on('message', (r) => { const m = JSON.parse(r); if (m.t === 'ping') ws.send('{"t":"pong"}'); else q.push(m); }); ws.on('open', () => res({ ws, q })); });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const send = (c, o) => c.ws.send(JSON.stringify(o));
 const find = (c, t) => c.q.find((m) => m.t === t);
 
-const quizId = (await (await fetch(`http://127.0.0.1:${PORT}/api/quizzes`)).json())[0].id;
-const host = await open(); send(host, { t: 'host', quizId }); await wait(100);
+const quizId = (await (await fetch(`http://127.0.0.1:${PORT}/api/quizzes`, { headers: { 'x-key': KEY } })).json())[0].id;
+const host = await open(); send(host, { t: 'host', quizId, key: KEY }); await wait(100);
 const pin = find(host, 'hosted').pin;
 const a = await open(); send(a, { t: 'join', pin, nick: 'alice' });
 const b = await open(); send(b, { t: 'join', pin, nick: 'bob' }); await wait(100);

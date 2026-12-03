@@ -1,5 +1,5 @@
 // Usage: METRICS=1 PORTS=3000,3001,3002 node server/server.js   (terminal 1)
-//        node loadtest/run.js <players> <ports csv> [procs]        (terminal 2)
+//        node loadtest/run.js <players> <ports csv> [procs]        (terminal 2; add KEY=<HOST_KEY> if the server has one)
 import { fork } from 'node:child_process';
 import WebSocket from 'ws';
 
@@ -7,6 +7,7 @@ const N = +(process.argv[2] || 1000);
 const ports = (process.argv[3] || '3000').split(',');
 const PROCS = +(process.argv[4] || 4);
 const base = `http://127.0.0.1:${ports[0]}`;
+const KEY = process.env.KEY || '';
 const pct = (a, p) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))] ?? NaN; };
 const metrics = () => fetch(`${base}/metrics`).then((r) => r.json());
 
@@ -14,8 +15,9 @@ const baseline = await metrics(); // also resets the loop-delay window
 const host = new WebSocket(`ws://127.0.0.1:${ports[0]}/ws`);
 const send = (o) => host.send(JSON.stringify(o));
 await new Promise((r) => host.on('open', r));
-const quizId = (await (await fetch(`${base}/api/quizzes`)).json())[0].id;
-send({ t: 'host', quizId });
+const quizId = (await (await fetch(`${base}/api/quizzes`, { headers: { 'x-key': KEY } })).json())[0].id;
+host.on('message', (raw) => { if (JSON.parse(raw).t === 'ping') send({ t: 'pong' }); });
+send({ t: 'host', quizId, key: KEY });
 const pin = await new Promise((r) => host.on('message', (raw) => { const m = JSON.parse(raw); if (m.t === 'hosted') r(m.pin); }));
 console.log(`game ${pin}: spawning ${N} bots over ${PROCS} procs, ports ${ports.join(',')}`);
 
