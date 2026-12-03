@@ -14,22 +14,52 @@
 
 ควิซแต่ละชุดมี PIN ถาวรของตัวเอง สุ่มรหัสใหม่หรือปิดรหัสได้ที่หน้า admin
 
-## เริ่มใช้
+รันได้สองแบบจากโค้ดชุดเดียวกัน คือบนเครื่องของคุณเอง (Node) หรือบน Cloudflare ที่ deploy เองทุกครั้งที่ push ขึ้น GitHub
+
+## เริ่มใช้บนเครื่องตัวเอง
 
 ต้องใช้ Node 22.5 ขึ้นไป (`.nvmrc` ตั้งไว้ที่ 22)
 
 ```bash
 npm install
-HOST_KEY=ตั้งรหัสของคุณ npm start
+HOST_KEY=change-this-key npm start
 ```
+
+`HOST_KEY` ใช้ได้เฉพาะตัวอักษรอังกฤษ ตัวเลข และเครื่องหมายบนแป้นพิมพ์ ถ้าใส่ภาษาไทยจะเข้าสู่ระบบไม่ได้
 
 เปิด `http://localhost:3000/host` บนจอใหญ่ ใส่รหัสผู้จัด เลือกควิซ แล้วให้ผู้เล่นเปิด `http://<ที่อยู่เครื่อง server>:3000/` บนมือถือ
 
 ถ้าเปิดหน้า host ผ่าน `localhost` หน้าจอจะแสดงที่อยู่ในวงแลนให้ผู้เล่นพิมพ์เอง การรันครั้งแรกจะสร้างควิซตัวอย่างจาก [quiz.json](quiz.json) ให้หนึ่งชุด
 
-ถ้าไม่ตั้ง `HOST_KEY` ใครก็จัดเกมและแก้ควิซได้ ใช้เฉพาะตอนลองเครื่องตัวเอง
+ถ้าไม่ตั้ง `HOST_KEY` ใครก็จัดเกมและแก้ควิซได้ ใช้เฉพาะตอนลองเครื่องตัวเอง (บน Cloudflare จะกลับกัน คือไม่มีใครจัดเกมได้)
 
-## ตัวแปรสภาพแวดล้อม
+## Deploy บน Cloudflare
+
+Cloudflare เสิร์ฟหน้าเว็บใน `public/` และส่ง API กับ WebSocket ไปที่ Durable Object ตัวเดียว ควิซ ผลเกม และรูปเก็บใน SQLite ของมัน
+
+ตั้งครั้งเดียวที่ Cloudflare dashboard
+
+1. Workers & Pages แล้วสร้าง Worker ใหม่จาก GitHub repository นี้
+2. ชื่อโปรเจกต์ต้องเป็น `kajai-app` ให้ตรงกับ `name` ใน [wrangler.jsonc](wrangler.jsonc)
+3. Build command เว้นว่าง Deploy command ใช้ `npx wrangler deploy`
+4. ปิด preview builds ของ branch อื่น
+5. หลัง deploy ครั้งแรก ไปที่ Settings, Variables and Secrets เพิ่ม `HOST_KEY` ชนิด **Secret** (ตัวอักษรอังกฤษและตัวเลข ควรยาวและเดายาก เพราะเว็บเปิดสู่อินเทอร์เน็ต)
+
+จากนั้น push ขึ้น `main` เมื่อไร Cloudflare จะ deploy ให้เอง
+
+ข้อควรรู้
+
+- **อย่า push ขณะมีเกมเล่นอยู่** การ deploy ตัดการเชื่อมต่อภายในไม่กี่นาที และเกมนั้นหาย ควิซและผลเกมที่บันทึกแล้วอยู่ครบ
+- ข้อมูลบน Cloudflare แยกจากโฟลเดอร์ `data/` บนเครื่องคุณ ครั้งแรกจะมีเพียงควิซตัวอย่าง
+- แผนฟรีมีโควตารายวัน ดูตัวเลขล่าสุดที่เอกสาร Cloudflare ถ้าเกินโควตา เกมจะใช้ไม่ได้จนรีเซ็ต
+
+ลองในเครื่องแบบเดียวกับบน Cloudflare
+
+```bash
+npx wrangler dev --var HOST_KEY:secret
+```
+
+## ตัวแปรสภาพแวดล้อม (แบบ Node)
 
 | ตัวแปร | ความหมาย | ค่าเริ่มต้น |
 |---|---|---|
@@ -46,31 +76,33 @@ HOST_KEY=ตั้งรหัสของคุณ npm start
 
 ```bash
 docker build -t kajai .
-docker run -d -p 3000:3000 -v kajai-data:/data -e HOST_KEY=ตั้งรหัสของคุณ kajai
+docker run -d -p 3000:3000 -v kajai-data:/data -e HOST_KEY=change-this-key kajai
 ```
 
 ใช้ผ่านอินเทอร์เน็ตให้วาง reverse proxy ที่ทำ HTTPS ไว้หน้า server เปิดการ upgrade เป็น WebSocket ที่พาธ `/ws` และตั้ง `TRUST_PROXY=1`
 
 ## ทดสอบ
 
-ชุดทดสอบอยู่ใน `loadtest/` ส่วนใหญ่ต้องรัน server ก่อน
+ชุดทดสอบอยู่ใน `loadtest/` คำสั่งเดียวรันครบ โดยเปิด server ชั่วคราวพร้อมฐานข้อมูลเปล่าให้เอง
 
 ```bash
-node loadtest/units.mjs                  # ไม่ต้องมี server
-HOST_KEY=secret npm start                # terminal 1
-KEY=secret node loadtest/phase1.mjs      # terminal 2 ทดสอบทีละไฟล์ phase1, phase2, phase3
+node loadtest/suite.mjs node      # server แบบ Node
+node loadtest/suite.mjs cloud     # Worker ใน wrangler dev
 ```
 
-รายการไฟล์ทดสอบทั้งหมด การทดสอบ reconnect และโหลดเทสต์หลายพันคน อยู่ในหัวข้อ "วิธีทดสอบ" ของ [DESIGN.md](DESIGN.md)
+รายละเอียดของแต่ละไฟล์และโหลดเทสต์หลายพันคน อยู่ในหัวข้อ "วิธีทดสอบ" ของ [DESIGN.md](DESIGN.md)
 
 ## โครงสร้าง
 
 ```
-server/    server.js ต่อสาย (ไฟล์ static, API, WebSocket)
-           game.js กติกาเกม  quiz.js ตรวจควิซ  db.js SQLite  images.js ที่เก็บรูป
+server/    server.js ต่อสายแบบ Node    worker.js ต่อสายแบบ Cloudflare
+           app.js ห้องเกม ข้อความ WebSocket และสิทธิ์ (ใช้ร่วมกันทั้งสองแบบ)  api.js
+           game.js กติกาเกม  quiz.js ตรวจควิซ  repo.js คำสั่ง SQL  db.js SQLite บน Node
+           images.js / sql-images.js ที่เก็บรูปแบบไฟล์ / แบบ SQLite
 public/    หน้าเว็บทั้งหมด (JavaScript ธรรมดา ไม่มีขั้นตอน build) ฟอนต์ Kanit อยู่ใน fonts/
 loadtest/  เทสต์และเครื่องมือโหลดเทสต์
 quiz.json  ควิซตัวอย่างที่สร้างให้ตอนรันครั้งแรก
+wrangler.jsonc  ค่าตั้งของ Cloudflare
 ```
 
 เปลี่ยนชื่อผลิตภัณฑ์ได้ที่ค่าคงที่ `BRAND` ใน [public/fx.js](public/fx.js) ที่เดียว
