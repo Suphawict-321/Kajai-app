@@ -4,3 +4,7 @@ loadtest
 *.log
 .git
 .env
+.wrangler
+.dev.vars
+.dev.vars.*
+wrangler.jsonc
