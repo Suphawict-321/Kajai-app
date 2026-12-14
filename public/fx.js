@@ -22,6 +22,8 @@ export const ICON = {
   mute: (s = 20) => svg(`${SPEAKER}<path d="m22 9-6 6"/><path d="m16 9 6 6"/>`, s, 1.5),
   yes: (s = 28, sw = 3) => svg('<path d="m5 12.5 4.5 4.5L19 7.5"/>', s, sw),
   no: (s = 28, sw = 3) => svg('<path d="m6 6 12 12"/><path d="m18 6-12 12"/>', s, sw),
+  eye: (s = 22) => svg('<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>', s, 2),
+  eyeOff: (s = 22) => svg('<path d="M10.7 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-2.2 3.2"/><path d="M6.6 6.6A17 17 0 0 0 2 12s3.5 7 10 7a10 10 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="m2 2 20 20"/>', s, 2),
 };
 
 export function banner(text) {
@@ -68,8 +70,16 @@ export async function ensureAuth(mount) {
       return new Promise(() => {});
     }
     await new Promise((done) => {
-      mount.innerHTML = `${logo()}<form class="card" style="width:min(380px,100%)" id="kf"><h2 style="color:var(--ink)">รหัสผู้จัด</h2><input id="key" type="password" autocomplete="current-password" placeholder="ใส่รหัสผู้จัด"><button class="big" style="width:100%">เข้าสู่ระบบ</button></form><div class="err keep">${esc(err)}</div>`;
+      mount.innerHTML = `${logo()}<form class="card" style="width:min(380px,100%)" id="kf"><h2 style="color:var(--ink)">รหัสผู้จัด</h2><div class="pw"><input id="key" type="password" autocomplete="current-password" placeholder="ใส่รหัสผู้จัด"><button type="button" id="pwt" aria-label="แสดงรหัส" aria-pressed="false">${ICON.eye()}</button></div><button class="big" style="width:100%">เข้าสู่ระบบ</button></form><div class="err keep">${esc(err)}</div>`;
       $('#key').focus();
+      $('#pwt').onclick = () => {
+        const show = $('#key').type === 'password';
+        $('#key').type = show ? 'text' : 'password';
+        $('#pwt').innerHTML = show ? ICON.eyeOff() : ICON.eye();
+        $('#pwt').setAttribute('aria-label', show ? 'ซ่อนรหัส' : 'แสดงรหัส');
+        $('#pwt').setAttribute('aria-pressed', String(show));
+        $('#key').focus();
+      };
       $('#kf').onsubmit = (e) => { e.preventDefault(); localStorage.setItem('pq-key', $('#key').value); done(); };
     });
     err = 'รหัสไม่ถูกต้อง';
