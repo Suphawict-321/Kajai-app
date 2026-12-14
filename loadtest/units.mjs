@@ -10,6 +10,7 @@ import { createSqlImages } from '../server/sql-images.js';
 import { createApp, SECURITY_HEADERS } from '../server/app.js';
 import { createImages, referencedImages, sniff, IMAGE_NAME, MAX_IMAGE_BYTES } from '../server/images.js';
 import { parseQuiz } from '../server/quiz.js';
+import { Game } from '../server/game.js';
 
 const checks = {};
 const live = { phase: { t: 'question' } }, over = { phase: { t: 'podium' } };
@@ -139,6 +140,67 @@ checks['no key set but open (local use): the API answers'] = (await get(appWith(
 const keyed = appWith({ hostKey: 'secret' });
 checks['with a key set only that key works'] = (await get(keyed, 'secret')).status === 200 && (await get(keyed, 'nope')).status === 401;
 checks['a new database is seeded with the sample quiz'] = JSON.parse((await get(keyed, 'secret')).body)[0]?.title === 'S';
+
+// --- pause in the middle of a question, let people (re)join, then play the same question again
+{
+  const conn = () => { const c = { got: [], send: (m) => c.got.push(JSON.parse(m)), close() {} }; return c; };
+  const g = new Game('111111', { title: 'P', questions: [0, 1].map((k) => ({ prompt: `q${k}`, options: ['a', 'b'], correct: [0], sec: 30 })) });
+  const host = conn(); g.host = host;
+  const ca = conn(), cb = conn();
+  const a = g.join(ca, 'amy').p, b = g.join(cb, 'bob').p;
+  g.next(); g._open(); // lobby -> countdown -> question 0 without waiting for the timer
+  g.answer(a, 0, 0); g.answer(b, 0, 1);
+  g.next(); g.next(); g.next(); g._open(); // reveal, board, countdown 1, question 1
+  const before = a.score;
+  g.answer(a, 1, 0);
+  g.pause();
+  checks['pause stops the question'] = g.phase.t === 'paused' && g.i === 1;
+  checks['pause throws away answers to the interrupted question'] = a.choice === -1 && g.answered === 0 && a.score === before && a.answers[1] === undefined;
+  checks['pause tells players and the host'] = ca.got.at(-1).t === 'paused' && host.got.at(-1).t === 'paused' && host.got.at(-1).i === 1 && host.got.at(-1).online === 2;
+  g.answer(a, 1, 0);
+  checks['no answers are taken while paused'] = a.choice === -1;
+  g.leave(b, cb);
+  const cb2 = conn();
+  const back = g.join(cb2, '', b.id).p;
+  checks['a player who dropped comes back with the same score'] = back === b && b.score === 0 && g.connected === 2;
+  checks['a returning player sees the pause'] = g.snapshot(back)[0].t === 'paused';
+  const cc = conn();
+  const c = g.join(cc, 'cat').p;
+  checks['a new player can join while paused'] = !!c && c.score === 0 && g.players.size === 3;
+  checks['a host that reconnects sees the pause'] = g.hostSnapshot()[0].t === 'paused' && g.hostSnapshot()[0].count === 3;
+  g.pause();
+  checks['pausing twice does nothing'] = g.phase.t === 'paused';
+  g.next();
+  checks['continue counts down to the same question'] = g.phase.t === 'countdown' && g.i === 1;
+  g.pause();
+  checks['the countdown can be paused too'] = g.phase.t === 'paused' && g.i === 1;
+  g.next(); g._open();
+  g.answer(a, 1, 0);
+  checks['after continuing the question takes answers again'] = a.choice === 0 && g.answered === 1;
+  g.dispose();
+  const lobby = new Game('222222', { title: 'L', questions: [{ prompt: 'p', options: ['a', 'b'], correct: [0], sec: 5 }] });
+  lobby.pause();
+  checks['the lobby cannot be paused'] = lobby.phase.t === 'lobby';
+}
+
+// --- how many winners the final screen names
+{
+  const qs = [{ prompt: 'p', options: ['a', 'b'], correct: [0], sec: 30 }];
+  const end = (winners, players) => {
+    const g = new Game('333333', { title: 'W', winners, questions: qs });
+    const host = { got: [], send: (m) => host.got.push(JSON.parse(m)), close() {} };
+    g.host = host;
+    const conns = Array.from({ length: players }, (_, k) => { const c = { got: [], send: (m) => c.got.push(JSON.parse(m)), close() {} }; g.join(c, `p${k}`); return c; });
+    g.next(); g._open(); g.next(); g.next(); g.next(); // question, reveal, board, podium
+    g.dispose();
+    return { top: host.got.find((m) => m.t === 'podium').top, won: conns.filter((c) => c.got.find((m) => m.t === 'end').win).length };
+  };
+  const five = end(5, 8);
+  checks['the final screen names as many players as there are prizes'] = five.top.length === 5 && five.won === 5 && five.top.every((p) => p.rank && p.nick && Number.isInteger(p.score));
+  checks['fewer players than prizes: everyone is named'] = end(10, 2).top.length === 2;
+  checks['a quiz without the setting names three'] = end(undefined, 6).top.length === 3;
+  checks['winner count is saved, defaults to 3 and is limited to 1-10'] = parseQuiz({ title: 't', winners: 7, questions: qs }).quiz.winners === 7 && parseQuiz({ title: 't', questions: qs }).quiz.winners === 3 && [0, 11, 2.5, '5'].every((w) => !!parseQuiz({ title: 't', winners: w, questions: qs }).err);
+}
 
 // --- Cloudflare serves the pages itself, so its header file must say what the server says
 const headerFile = fs.readFileSync(new URL('../public/_headers', import.meta.url), 'utf8');

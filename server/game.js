@@ -1,7 +1,9 @@
 // Pure game logic. No sockets, no DB. One Game = one single-writer actor.
 // Phase is a discriminated union: lobby -> countdown -> question -> reveal -> board -> (countdown | podium)
+// The host may pause during countdown or question: -> paused -> countdown of the same question, which starts over.
 import { performance } from 'node:perf_hooks';
 import { randomBytes } from 'node:crypto';
+import { DEFAULT_WINNERS } from './quiz.js';
 
 const COUNTDOWN_MS = 3000;
 const GRACE_MS = 300; // network jitter allowance after the deadline
@@ -45,6 +47,7 @@ export class Game {
     this.revealMsg = null;
     this.boardMsg = null;
     this.podiumMsg = null;
+    this.winners = new Set(); // the players named on the final screen
   }
 
   // ---- transport helpers (serialize once, send many) ----
@@ -54,10 +57,20 @@ export class Game {
     for (const p of this.players.values()) p.conn?.send(s);
   }
   _all(obj) { this._players(obj); this._host(obj); }
-  /** The question as a phone sees it: text only. `correct` and picture names must never appear here. */
-  _playerQ(q, ms) { return { t: 'q', i: this.i, opts: q.options.length, prompt: q.prompt, options: q.options, ms }; }
+  /** The question as a phone sees it: text and the question picture, if there is one. `correct` must never appear here. */
+  _playerQ(q, ms) {
+    const m = { t: 'q', i: this.i, opts: q.options.length, prompt: q.prompt, options: q.options, ms };
+    if (q.image) m.image = q.image; // only when there is one, so a text quiz sends no extra bytes
+    return m;
+  }
   _stamp(o) { if (this.metrics) o.ts = Date.now(); return o; }
   _lobbyMsg() { return { t: 'lobby', count: this.players.size, recent: this.recent }; }
+  /** Who is in the room, for the two host screens that show it. Decided when it is sent, so a join never pulls the host out of a question. */
+  _hostRoom() {
+    if (this.phase.t === 'lobby') this._host(this._lobbyMsg());
+    else if (this.phase.t === 'paused') this._host(this._pausedMsg());
+  }
+  _pausedMsg() { return { t: 'paused', i: this.i, n: this.quiz.questions.length, count: this.players.size, online: this.connected }; }
 
   // ---- membership ----
   join(conn, rawNick, token) {
@@ -76,8 +89,8 @@ export class Game {
       this.connected++;
       this.recent.push({ id: p.id, nick });
       if (this.recent.length > 12) this.recent.shift();
-      this._dirty(() => this._host(this._lobbyMsg()));
     }
+    this._dirty(() => this._hostRoom());
     return { p };
   }
 
@@ -86,6 +99,7 @@ export class Game {
     p.conn = null;
     this.connected--;
     if (this.phase.t === 'question' && this.connected > 0 && this.answered >= this.connected) this._close();
+    if (this.phase.t === 'paused') this._dirty(() => this._hostRoom());
   }
 
   /** Host removes a player. Lobby only, so scores and rankings never change under anyone. */
@@ -108,7 +122,8 @@ export class Game {
       return [{ ...this._playerQ(q, Math.max(0, this.deadlineAt - performance.now())), done: p.choice >= 0 }];
     }
     if (ph === 'reveal' || ph === 'board') return p.last ? [JSON.parse(p.last)] : [];
-    if (ph === 'podium') return [{ t: 'end', rank: p.rank, score: p.score, of: this.players.size }];
+    if (ph === 'podium') return [this._endMsg(p)];
+    if (ph === 'paused') return [{ t: 'paused', i: this.i }];
     return [{ t: 'lobby' }];
   }
 
@@ -121,6 +136,7 @@ export class Game {
       case 'reveal': return [this.revealMsg];
       case 'board': return [this.boardMsg];
       case 'podium': return [this.podiumMsg];
+      case 'paused': return [this._pausedMsg()];
     }
   }
 
@@ -131,7 +147,23 @@ export class Game {
       case 'question': this._close(); break; // host skip
       case 'reveal': this._board(); break;
       case 'board': (this.i >= this.quiz.questions.length - 1) ? this._podium() : this._countdown(this.i + 1); break;
+      case 'paused': this._countdown(this.i); break; // resume: the interrupted question starts over
     }
+  }
+
+  /**
+   * Host stops the game in the middle of a question (or its countdown), so people can (re)join.
+   * Answers already given to this question are thrown away: nobody scored on it yet, and everyone starts it again together.
+   */
+  pause() {
+    if (this.phase.t !== 'question' && this.phase.t !== 'countdown') return;
+    clearTimeout(this.timer);
+    clearTimeout(this.dirty); this.dirty = null; // a tally still waiting would hold back room updates
+    this.answered = 0;
+    for (const p of this.players.values()) { p.choice = -1; p.ms = 0; }
+    this.phase = { t: 'paused' };
+    this._players({ t: 'paused', i: this.i });
+    this._host(this._pausedMsg());
   }
 
   // ---- player command ----
@@ -155,7 +187,8 @@ export class Game {
     this._all({ t: 'cd', i, n: this.quiz.questions.length, sec: COUNTDOWN_MS / 1000 });
     const q = this.quiz.questions[i];
     const pics = [q.image, ...(q.optionImages ?? [])].filter(Boolean);
-    if (pics.length) this._host({ t: 'preload', images: pics }); // host-only: lets the host screen fetch the pictures before the question opens
+    if (pics.length) this._host({ t: 'preload', images: pics }); // lets the host screen fetch the pictures before the question opens
+    if (q.image) this._players({ t: 'preload', images: [q.image] }); // phones fetch the question picture during the countdown too, so it is there when the question opens
     this._after(COUNTDOWN_MS, () => this._open());
   }
 
@@ -168,9 +201,9 @@ export class Game {
     this.openedAt = performance.now();
     this.deadlineAt = this.openedAt + ms;
     const t0 = performance.now();
-    // Players get the question and option text, never the answer and never a picture. One shared message, serialized once.
+    // Players get the question, its picture and the option text, never the answer. One shared message, serialized once.
     this._players(this._stamp(this._playerQ(q, ms)));
-    // Pictures go to the host screen only, so a picture quiz costs players no extra data.
+    // Option pictures go to the host screen only.
     this.hostQ = { t: 'q', i: this.i, n: this.quiz.questions.length, prompt: q.prompt, image: q.image ?? null, options: q.options, optionImages: q.optionImages ?? q.options.map(() => null), ms, total: this.connected };
     this._host(this.hostQ);
     this.metrics?.('questionSendMs', performance.now() - t0);
@@ -224,11 +257,16 @@ export class Game {
 
   _podium() {
     this.phase = { t: 'podium' };
-    this.podiumMsg = { t: 'podium', top: this.sorted.slice(0, 3).map((p) => ({ nick: p.nick, score: p.score })), of: this.players.size };
+    // A tie at the last place goes to whoever joined first, so the list is never longer than the number of prizes.
+    const top = this.sorted.slice(0, this.quiz.winners ?? DEFAULT_WINNERS);
+    this.winners = new Set(top);
+    this.podiumMsg = { t: 'podium', top: top.map((p) => ({ rank: p.rank, nick: p.nick, score: p.score })), of: this.players.size };
     this._host(this.podiumMsg);
-    for (const p of this.players.values()) p.conn?.send(JSON.stringify({ t: 'end', rank: p.rank, score: p.score, of: this.players.size }));
+    for (const p of this.players.values()) p.conn?.send(JSON.stringify(this._endMsg(p)));
     this.onEnd?.(this.summary());
   }
+
+  _endMsg(p) { return { t: 'end', rank: p.rank, score: p.score, of: this.players.size, win: this.winners.has(p) }; }
 
   /** Everything worth keeping after the game. Plain data, no connections. */
   summary() {

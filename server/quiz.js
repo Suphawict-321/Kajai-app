@@ -1,6 +1,9 @@
 // Boundary: untrusted JSON in, a clean Quiz out. Everything past this file trusts the shape.
 import { IMAGE_NAME } from './image-rules.js';
 
+export const DEFAULT_WINNERS = 3; // also what quizzes saved before this setting existed get
+export const MAX_WINNERS = 10; // what fits on one screen for the MC to read out
+
 const text = (v, max) => (typeof v === 'string' && v.trim().length >= 1 && v.trim().length <= max ? v.trim() : null);
 
 /**
@@ -8,11 +11,15 @@ const text = (v, max) => (typeof v === 'string' && v.trim().length >= 1 && v.tri
  * `optionImages` always has one entry per option (an image name or null). An option needs text, an image, or both.
  * `imageExists` lets the caller check the file store; by default every well-formed name is accepted.
  *
- * @returns {{quiz: {title:string, questions:object[]}} | {err:string}}
+ * `winners` is how many places get a prize: the final screen names that many players.
+ *
+ * @returns {{quiz: {title:string, winners:number, questions:object[]}} | {err:string}}
  */
 export function parseQuiz(raw, { imageExists = () => true } = {}) {
   const title = text(raw?.title, 100);
   if (!title) return { err: 'ต้องใส่ชื่อควิซ (ไม่เกิน 100 ตัวอักษร)' };
+  const winners = raw.winners ?? DEFAULT_WINNERS;
+  if (!Number.isInteger(winners) || winners < 1 || winners > MAX_WINNERS) return { err: `จำนวนผู้ได้รางวัลต้องอยู่ระหว่าง 1 ถึง ${MAX_WINNERS} คน` };
   if (!Array.isArray(raw.questions) || raw.questions.length < 1 || raw.questions.length > 100) return { err: 'ควิซต้องมี 1 ถึง 100 ข้อ' };
   const imageName = (v) => (v == null ? { name: null } : typeof v === 'string' && IMAGE_NAME.test(v) && imageExists(v) ? { name: v } : null);
   const questions = [];
@@ -42,5 +49,5 @@ export function parseQuiz(raw, { imageExists = () => true } = {}) {
     if (!Number.isInteger(sec) || sec < 5 || sec > 120) return { err: `${at}: เวลาต้องอยู่ระหว่าง 5 ถึง 120 วินาที` };
     questions.push({ prompt, image: image.name, options, optionImages, correct: correct.sort(), sec });
   }
-  return { quiz: { title, questions } };
+  return { quiz: { title, winners, questions } };
 }

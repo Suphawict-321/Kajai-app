@@ -7,6 +7,9 @@ const next = () => c.send({ t: 'next' });
 const clearTimers = () => { clearInterval(S.cdTimer); clearInterval(S.qTimer); };
 const btn = (label) => `<button class="big cta" id="next">${label}</button>`;
 const bindNext = () => { const b = $('#next'); if (b) b.onclick = next; };
+const pauseBtn = '<button class="big sm dark" id="pause">หยุดเกม</button>';
+// Pausing throws away the answers already given to this question, so ask first.
+const bindPause = () => { const b = $('#pause'); if (b) b.onclick = () => { if (confirm('หยุดเกมไว้ก่อน? คำตอบของข้อนี้จะถูกยกเลิก แล้วเริ่มข้อนี้ใหม่ตอนเล่นต่อ')) c.send({ t: 'pause' }); }; };
 const settle = (fn) => requestAnimationFrame(() => requestAnimationFrame(fn)); // let the browser paint 0 first so CSS transitions run
 
 const muteBtn = $('#mute');
@@ -45,6 +48,7 @@ function onMsg(m) {
     case 'reveal': reveal(m); break;
     case 'board': board(m); break;
     case 'podium': podium(m); break;
+    case 'paused': paused(m); break;
     case 'saved': { const a = $('#after'); if (a) a.innerHTML = `<span class="okmsg" style="color:var(--mint)">บันทึกผลแล้ว</span> · <a class="link" href="/admin#game-${m.id}" target="_blank">ดูผล</a> · <a class="link" href="/host" id="again">จัดเกมใหม่</a>`; break; }
   }
 }
@@ -84,7 +88,9 @@ function lobby(m) {
 function countdown(m) {
   clearTimers(); music.stop();
   let s = m.sec;
-  const show = () => { app.innerHTML = `<div class="stack tight"><h2>คำถามที่ ${m.i + 1} / ${m.n}</h2><div class="bignum pop">${s}</div></div>`; sfx.tick(); };
+  app.innerHTML = `<div class="stack tight"><h2>คำถามที่ ${m.i + 1} / ${m.n}</h2><div class="bignum pop" id="cdn"></div></div>${pauseBtn}`;
+  bindPause();
+  const show = () => { const n = $('#cdn'); n.textContent = s; n.classList.remove('pop'); void n.offsetWidth; n.classList.add('pop'); sfx.tick(); }; // restart the pop animation each second
   show();
   S.cdTimer = setInterval(() => { if (--s > 0) show(); else clearInterval(S.cdTimer); }, 1000);
 }
@@ -96,22 +102,39 @@ function question(m) {
   sfx.go(); music.start();
   const optImgs = m.optionImages ?? [];
   const anyOptImg = optImgs.some(Boolean);
-  // Tiles take what the question picture leaves: 40vh as before, 30vh under a picture, all the rest when only the options have pictures.
-  const tilesFlex = anyOptImg && !m.image ? '1 1 0' : `0 0 ${m.image ? 30 : 40}vh`;
+  // Tiles take what the question picture leaves: 40vh as before, 26vh under a picture, all the rest when only the options have pictures.
+  // A question picture with text-only options gets the .qsplit layout: on a wide screen the picture fills the left and the options stack on the right.
+  const split = m.image && !anyOptImg;
+  const tilesFlex = anyOptImg && !m.image ? '1 1 0' : `0 0 ${m.image ? 26 : 40}vh`;
   const tile = (o, i) => optImgs[i]
     ? `<div class="tile host hasimg" style="background:${SHAPES[i].c}"><img class="oi" src="/img/${esc(optImgs[i])}" alt=""><div class="cap"><span class="sh">${shape(i)}</span>${esc(o)}</div></div>`
     : `<div class="tile host" style="background:${SHAPES[i].c}"><span class="sh">${shape(i)}</span>${esc(o)}</div>`;
   app.innerHTML = `<div class="bar-time" style="animation-duration:${m.ms}ms"></div>
     <div class="card qbox pop">${esc(m.prompt)}</div>
+    ${split ? '<div class="qsplit">' : ''}
     ${m.image ? `<img class="qimg" src="/img/${esc(m.image)}" alt="">` : ''}
+    ${split ? '<div class="qside">' : ''}
     <div class="qstat">
       <div id="left" class="bignum">${Math.ceil(m.ms / 1000)}</div>
       <div id="tally">ตอบแล้ว 0/${m.total}</div>
       <button class="big sm" id="next">ข้าม</button>
+      ${pauseBtn}
     </div>
-    <div class="tiles" style="flex:${tilesFlex}">${m.options.map(tile).join('')}</div>`;
-  bindNext();
+    <div class="tiles" style="--tiles:${tilesFlex}">${m.options.map(tile).join('')}</div>
+    ${split ? '</div></div>' : ''}`;
+  bindNext(); bindPause();
   S.qTimer = setInterval(() => { const l = $('#left'); if (l) l.textContent = Math.max(0, Math.ceil((m.ms - (performance.now() - t0)) / 1000)); }, 200);
+}
+
+/** Game stopped mid-question so people can (re)join. Same PIN; "continue" replays the same question from the start. */
+function paused(m) {
+  clearTimers(); music.stop();
+  document.body.className = '';
+  app.innerHTML = `<div class="stack">${logo()}<h2>เกมหยุดชั่วคราวที่คำถามที่ ${m.i + 1} / ${m.n}</h2><h2>เข้าร่วมที่ <b>${esc(joinHost)}</b> แล้วใส่ PIN</h2></div>
+    <div class="pin">${S.pin}</div>
+    <div class="stack"><h2>เชื่อมต่ออยู่ ${m.online.toLocaleString()} / ${m.count.toLocaleString()} คน</h2></div>
+    <div class="stack">${btn(`เล่นต่อคำถามที่ ${m.i + 1}`)}<div class="hint">ผู้เล่นที่หลุดให้เปิดหน้าเดิมบนเครื่องเดิม จะกลับเข้ามาพร้อมคะแนนเดิม · คำถามนี้จะเริ่มใหม่ตั้งแต่ต้น</div></div>`;
+  bindNext();
 }
 
 function reveal(m) {
@@ -141,13 +164,13 @@ function podium(m) {
   clearTimers(); music.stop();
   sessionStorage.removeItem('qh'); S.resume = null; // game is over, a refresh should return to the picker
   const order = [1, 0, 2]; // 2nd, 1st, 3rd left-to-right
-  const heights = ['38vh', '48vh', '28vh'];
-  const medals = ['2', '1', '3'];
+  const heights = m.top.length > 3 ? ['26vh', '32vh', '21vh'] : ['38vh', '48vh', '28vh'];
   const cols = ['#c0c7d0', '#ffd23f', '#d98a4b'];
-  app.innerHTML = `<h1>ผู้ชนะ (${m.of.toLocaleString()} คน)</h1><div class="podium">${order.map((rank, k) => {
+  const rest = m.top.slice(3); // places 4 and up are listed under the podium, so the MC can read every name and score
+  app.innerHTML = `<h1>ผู้ชนะ (${m.top.length.toLocaleString()} คน)</h1><div class="podium${rest.length ? ' compact' : ''}">${order.map((rank, k) => {
     const p = m.top[rank];
-    return p ? `<div class="step" data-h="${heights[k]}" style="background:${cols[k]};color:#14203f"><div class="medal">${medals[k]}</div><div>${esc(p.nick)}</div><div>${p.score.toLocaleString()}</div></div>` : '<div class="step"></div>';
-  }).join('')}</div><div id="after" class="hint">กำลังบันทึกผล...</div>`;
+    return p ? `<div class="step" data-h="${heights[k]}" style="background:${cols[k]};color:#14203f"><div class="medal">${p.rank}</div><div>${esc(p.nick)}</div><div>${p.score.toLocaleString()}</div></div>` : '<div class="step"></div>';
+  }).join('')}</div>${rest.length ? `<ol class="winners">${rest.map((p) => `<li><span class="rk">${p.rank}</span><span class="t">${esc(p.nick)}</span><span class="sc">${p.score.toLocaleString()}</span></li>`).join('')}</ol>` : ''}<div id="after" class="hint">กำลังบันทึกผล...</div>`;
   settle(() => document.querySelectorAll('.step[data-h]').forEach((s) => { s.style.height = s.dataset.h; }));
   setTimeout(() => { sfx.fanfare(); confetti(6); }, 900);
 }
