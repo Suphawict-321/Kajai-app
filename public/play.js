@@ -10,6 +10,7 @@ const c = connect(onMsg, {
 });
 
 function onMsg(m) {
+  if (m.t !== 'preload') $('.zoom')?.remove(); // any new screen closes a full-screen picture
   switch (m.t) {
     case 'joined': Object.assign(S, { pin: m.pin, nick: m.nick, token: m.token }); sessionStorage.setItem('qp', JSON.stringify({ pin: m.pin, nick: m.nick, token: m.token })); break;
     case 'err': if (S.token) { S.token = ''; sessionStorage.removeItem('qp'); } joinForm(m.msg); break;
@@ -18,8 +19,10 @@ function onMsg(m) {
     case 'lobby': waiting(); break;
     case 'cd': countdown(m); break;
     case 'q': question(m); break;
+    case 'preload': for (const name of m.images) new Image().src = `/img/${name}`; break; // the question picture, during the countdown
     case 'you': result(m); break;
     case 'end': end(m); break;
+    case 'paused': paused(); break;
   }
 }
 
@@ -52,6 +55,12 @@ function waiting() {
   app.innerHTML = `<div class="stack"><h1 class="pop">คุณอยู่ในเกมแล้ว!</h1><h2>${esc(S.nick)}</h2><p class="hint">ดูชื่อของคุณบนจอใหญ่</p></div>`;
 }
 
+function paused() {
+  document.body.className = '';
+  clearInterval(S.cdTimer);
+  app.innerHTML = `<div class="stack"><h1 class="pop">เกมหยุดชั่วคราว</h1><h2>${esc(S.nick)}</h2><p class="hint">คะแนนของคุณยังอยู่ รอผู้จัดเล่นต่อ</p></div>`;
+}
+
 function countdown(m) {
   document.body.className = '';
   clearInterval(S.cdTimer);
@@ -71,14 +80,26 @@ function question(m) {
   const anyText = labels.some(Boolean);
   const tile = (_, i) => `<button class="tile${labels[i] ? ' txt' : ''}${labels[i]?.length > 48 ? ' long' : ''}" data-i="${i}" aria-label="${esc(labels[i] || SHAPES[i].name)}" style="background:${SHAPES[i].c}"><span class="sh">${shape(i)}</span>${labels[i] ? `<span class="lb">${esc(labels[i])}</span>` : ''}</button>`;
   app.innerHTML = `<div class="bar-time" style="animation-duration:${m.ms}ms"></div>
-    <div class="qplay">${m.prompt ? `<div class="card pq">${esc(m.prompt)}</div>` : ''}
+    <div class="qplay${m.image ? ' withimg' : ''}">${m.prompt ? `<div class="card pq">${esc(m.prompt)}</div>` : ''}
+    ${m.image ? `<button class="pimg" id="pimg" aria-label="ขยายรูป"><img src="/img/${esc(m.image)}" alt=""></button>` : ''}
     <div class="tiles${anyText && m.opts === 2 ? ' rows' : ''}">${Array.from({ length: m.opts }, tile).join('')}</div></div>`;
+  const pimg = $('#pimg');
+  if (pimg) pimg.onclick = () => zoom(m.image);
   app.querySelectorAll('.tile').forEach((b) => b.addEventListener('pointerdown', () => {
     const i = +b.dataset.i;
     c.send({ t: 'ans', i: m.i, c: i });
     navigator.vibrate?.(30);
     sent(i);
   }, { once: true }));
+}
+
+/** Tap the question picture to see it full screen; tap again to go back to the answers. */
+function zoom(name) {
+  const z = document.createElement('button');
+  z.className = 'zoom'; z.setAttribute('aria-label', 'ปิดรูป');
+  z.innerHTML = `<img src="/img/${esc(name)}" alt="">`;
+  z.onclick = () => z.remove();
+  document.body.append(z);
 }
 
 function sent(i) {
@@ -101,5 +122,5 @@ function end(m) {
   document.body.className = '';
   sessionStorage.removeItem('qp');
   app.innerHTML = `<h1 class="pop">จบเกม!</h1><div class="bignum" style="font-size:min(20vw,160px)">#${m.rank.toLocaleString()}</div><div class="stack tight"><h2>${m.score.toLocaleString()} คะแนน</h2><p class="hint">จาก ${m.of.toLocaleString()} คน</p></div>`;
-  if (m.rank <= 3) { sfx.fanfare(); confetti(5); }
+  if (m.win) { sfx.fanfare(); confetti(5); }
 }

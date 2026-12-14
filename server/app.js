@@ -174,6 +174,7 @@ export function createApp({ db, images, seed, hostKey = '', openWhenUnset = fals
         }
         case 'next': if (isHost) game.next(); break;
         case 'kick': if (isHost) game.kick(String(msg.id)); break;
+        case 'pause': if (isHost) game.pause(); break;
         case 'ans': if (player) game.answer(player, msg.i, msg.c); break;
       }
     }

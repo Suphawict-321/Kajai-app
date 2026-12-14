@@ -56,6 +56,7 @@ async function quizList() {
 
 async function editor(id) {
   const E = id ? await apiFetch(`/api/quizzes/${id}`) : { title: '', questions: [blankQ()] };
+  E.winners ??= 3; // quizzes saved before this setting existed
   for (const q of E.questions) { q.image ??= null; q.optionImages ??= q.options.map(() => null); } // quizzes saved before pictures existed
   const pic = (name, cls) => `<img class="${cls}" src="/img/${esc(name)}" alt="">`;
 
@@ -75,7 +76,8 @@ async function editor(id) {
     ${q.options.length < 4 ? '<div class="actions"><button class="btn" data-act="addopt">+ เพิ่มตัวเลือก</button></div>' : ''}</div>`;
 
   const draw = () => {
-    app.innerHTML = `${top('q')}<div class="card"><label class="muted">ชื่อควิซ</label><input id="title" maxlength="100" placeholder="เช่น ความรู้ความปลอดภัยในโรงงาน" value="${esc(E.title)}"></div>
+    app.innerHTML = `${top('q')}<div class="card"><label class="muted">ชื่อควิซ</label><input id="title" maxlength="100" placeholder="เช่น ความรู้ความปลอดภัยในโรงงาน" value="${esc(E.title)}">
+      <label class="muted" style="display:block;margin-top:16px">จำนวนผู้ได้รางวัล (ชื่อและคะแนนที่ประกาศตอนจบ)<select id="winners" style="width:auto;display:block">${Array.from({ length: 10 }, (_, i) => `<option value="${i + 1}" ${i + 1 === E.winners ? 'selected' : ''}>${i + 1} คน</option>`).join('')}</select></label></div>
       ${E.questions.map(qCard).join('')}
       <div class="actions"><button class="btn" data-act="addq">+ เพิ่มข้อ</button></div>
       <div class="actions"><button class="btn pri" data-act="save">บันทึก</button><a class="btn" href="#quizzes">ยกเลิก</a><span id="msg" class="err"></span></div>`;
@@ -97,6 +99,7 @@ async function editor(id) {
       return;
     }
     if (t.id === 'title') E.title = t.value;
+    else if (t.id === 'winners') E.winners = +t.value;
     else if (f === 'prompt') E.questions[k].prompt = t.value;
     else if (f === 'opt') E.questions[k].options[+t.dataset.i] = t.value;
     else if (f === 'sec') E.questions[k].sec = +t.value;
