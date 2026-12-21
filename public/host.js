@@ -8,8 +8,8 @@ const clearTimers = () => { clearInterval(S.cdTimer); clearInterval(S.qTimer); }
 const btn = (label) => `<button class="big cta" id="next">${label}</button>`;
 const bindNext = () => { const b = $('#next'); if (b) b.onclick = next; };
 const pauseBtn = '<button class="big sm dark" id="pause">หยุดเกม</button>';
-// Pausing throws away the answers already given to this question, so ask first.
-const bindPause = () => { const b = $('#pause'); if (b) b.onclick = () => { if (confirm('หยุดเกมไว้ก่อน? คำตอบของข้อนี้จะถูกยกเลิก แล้วเริ่มข้อนี้ใหม่ตอนเล่นต่อ')) c.send({ t: 'pause' }); }; };
+// Pause at once, with no confirm box: the question clock keeps running while a box is open, and a pause sent after time is up does nothing.
+const bindPause = () => { const b = $('#pause'); if (b) b.onclick = () => c.send({ t: 'pause' }); };
 const settle = (fn) => requestAnimationFrame(() => requestAnimationFrame(fn)); // let the browser paint 0 first so CSS transitions run
 
 const muteBtn = $('#mute');
